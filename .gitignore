@@ -1,0 +1,6 @@
+syobon
+syobon/*
+*.log
+*/*.log
+*.ast
+*/*.ast
