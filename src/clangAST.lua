@@ -52,6 +52,8 @@ function printfWrap(a,...)
 	printf("%s",table.concat(s,"\n"))
 end
 
+function err(a,...) error(string.format(tostring(a),...),1) end
+
 --[[function keyinator(T)
 	function internal(t,d)
 		local branches = {m="|-- ",l="`-- ",afterM="|   ",afterL="    "}
@@ -104,6 +106,20 @@ function yyLen(yyArr)
 	return o
 end
 
+function yyUnpack(yyArr,...)
+	local a = {...}
+	local cnt = tern(#a>0,a[1],0)
+	local lim = tern(#a>1,function() return a[2]+1 end,yyLen)(yyArr)
+	local o = {}
+	while cnt<lim do
+		local v = yyArr[cnt]
+		if v == nil then return o end
+		table.insert(o,v)
+		cnt = cnt + 1
+	end
+	return table.unpack(o)
+end
+
 function findInAst(kind,F,...)
 	local xtra = {}
 	local function separateK(k)
@@ -131,7 +147,7 @@ function findInAst(kind,F,...)
 		local function internal(K,V,first)
 			if first then K = escK(K) end
 			if type(V) == "table" then
-				for k, v in pairs(V) do internal(K.."."..esc(k),v,false) end
+				for k, v in pairs(V) do internal(K.."."..escK(k),v,false) end
 				return
 			end
 			if type(xtra[K]) ~= "table" then xtra[K] = {} end
@@ -162,29 +178,87 @@ function findInAst(kind,F,...)
 	return nil
 end
 
-function parseFn(fn)
-	local function doFn(fn)
+function parseMain()
+	local o = {}
+	local function statements(astInp,...)
+		local o = {}
+		for aIdx,a in ipairs({...}) do
+			if a.kind ~= "ParmVarDecl" then err("invalid arg #%d type",aIdx) end
+			table.insert(o,{"expect",a.name,a.type.qualType})
+		end
+		local function expression(e)
+			if e.kind == "CallExpr" then
+				local what = e.inner[0]
+				while what.kind ~= "DeclRefExpr" do what = what.inner[0] end
+				what = what.referencedDecl.name
+				printf("call leads to: \"%s\"",what)
+				ret = {"call",what}
+				for _,innE in ipairs({yyUnpack(e.inner,1)}) do table.insert(ret, expression(innE)) end
+				-- todo: `doFn(what)`, the final puzzle piece of this whole program
+				return ret
+			end
+			if e.kind == "BinaryOperator" or e.kind == "UnaryOperator" then
+				local ret = {"cmnOp",e.opcode}
+				for _,innE in ipairs({yyUnpack(e.inner)}) do table.insert(ret, expression(innE)) end
+				return ret
+			end
+			if e.kind == "IntegerLiteral" then
+				return {"num"}
+			end
+			printf("\x1b[1m!!\x1b[0m unknown expression \"%s\"!", e.kind)
+			return {}
+		end
+		local function internal(astInp)
+			printf("internal got recursed into!")
+			if astInp==nil then return {} end
+			local ret = {}
+			for idx, s in yyIPairs(astInp) do
+				(function()
+					printf("statement #%d: %s", idx+1, s.kind)
+					if s.kind == "IfStmt" or s.kind == "WhileStmt" then
+						local when, body, elseBd = yyUnpack(s.inner)
+						printf(body)
+						when = expression(when)
+						body = internal(body)
+						elseBd = tern(s.hasElse,internal,function() return {} end)(elseBd)
+						printf(when)
+						printf(body)
+						table.insert(ret,{"i"..tern(s.hasElse,"e","f"),when})
+						return
+					end
+					printf("statement didn't get handled, maybe an expression instead?")
+					table.insert(ret,expression(s))
+				end)()
+			end
+			return ret
+		end
+		local ret = internal(astInp)
+		for _, a in ipairs(ret) do table.insert(o,a) end
+		return o
+	end
+	local function doFn(_)
+		local fn = findInAst("FunctionDecl", {name = _})
 		o[fn.name] = (function()
 			local name = fn.name
 			local inner = fn.inner
 			local args = yyLen(inner)-1
 			local last = inner[args]
-			if last==nil or (last.kind~="CompoundStmt" and (not (aInB(name,canProvide)))) then error(string.format("cant provide func \"%s\"",name)) end
+			if last==nil or (last.kind~="CompoundStmt" and (not (aInB(name,canProvide)))) then err("cant provide func \"%s\"",name) end
 			printf("%d args, %d statements in body (%s)", args, yyLen(last.inner), name)
-			for idx, s in yyIPairs(last.inner) do
-				printf("statement #%d: %s", idx+1, s.kind)
-				if s.kind == "CallExpr" then
-					printfWrap(s)
-				end
-			end
+			return statements(last.inner,yyUnpack(inner,0,args-1))
 		end)()
 	end
-	local o = {}
-	doFn(fn)
+	doFn("main")
 	return o
 end
 
 printf("parsing asts…")
+size = bench(function()
+	local sIO = io.open("sizes.json","rb")
+	local s = yy.load_mut(sIO:read("*a"))
+	sIO:close()
+	return s
+end, "yyjson-nd parsed sizes")
 ast = bench(function()
 	local res = {}
 	for idx,f in ipairs({table.unpack(arg)}) do
@@ -194,6 +268,5 @@ ast = bench(function()
 	end
 	return res
 end,"yyjson-nd parsed jsons")
-bench(function()
-	parseFn(findInAst("FunctionDecl", {name = "main"}))
-end,"functions got parsed")
+print(require("dkjson").encode(bench(parseMain,"entrypoint and callee functions got parsed")))
+-- print(findInAst("FunctionDecl", {["type"] = {qualType = "TTF_Font *(const char *, int)"}}))

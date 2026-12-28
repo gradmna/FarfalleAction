@@ -4,3 +4,4 @@ syobon/*
 */*.log
 *.ast
 */*.ast
+sizes.json
